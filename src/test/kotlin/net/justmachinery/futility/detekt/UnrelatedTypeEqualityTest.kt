@@ -1,18 +1,18 @@
 package net.justmachinery.futility.detekt
 
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.rules.KotlinCoreEnvironmentTest
-import io.gitlab.arturbosch.detekt.test.compileAndLintWithContext
+import dev.detekt.api.Config
+import dev.detekt.test.junit.KotlinCoreEnvironmentTest
+import dev.detekt.test.lintWithContext
+import dev.detekt.test.utils.KotlinEnvironmentContainer
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.string.shouldContain
-import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
 import org.junit.jupiter.api.Test
 
 @KotlinCoreEnvironmentTest
-internal class UnrelatedTypeEqualityTest(private val env: KotlinCoreEnvironment) {
+internal class UnrelatedTypeEqualityTest(private val env: KotlinEnvironmentContainer) {
 
     private fun lint(code: String) =
-        UnrelatedTypeEquality(Config.empty).compileAndLintWithContext(env, code)
+        UnrelatedTypeEquality(Config.empty).lintWithContext(env, code)
 
     @Test
     fun `reports equality between two unrelated final classes`() {

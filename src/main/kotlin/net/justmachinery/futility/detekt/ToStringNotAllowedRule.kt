@@ -1,22 +1,21 @@
 package net.justmachinery.futility.detekt
 
-import io.gitlab.arturbosch.detekt.api.CodeSmell
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.api.Debt
-import io.gitlab.arturbosch.detekt.api.Entity
-import io.gitlab.arturbosch.detekt.api.Issue
-import io.gitlab.arturbosch.detekt.api.Rule
-import io.gitlab.arturbosch.detekt.api.Severity
-import io.gitlab.arturbosch.detekt.api.internal.RequiresTypeResolution
+import dev.detekt.api.Config
+import dev.detekt.api.Entity
+import dev.detekt.api.Finding
+import dev.detekt.api.RequiresAnalysisApi
+import dev.detekt.api.Rule
+import dev.detekt.api.RuleName
+import org.jetbrains.kotlin.analysis.api.KaSession
+import org.jetbrains.kotlin.analysis.api.analyze
+import org.jetbrains.kotlin.analysis.api.resolution.KaExplicitReceiverValue
+import org.jetbrains.kotlin.analysis.api.resolution.successfulFunctionCallOrNull
+import org.jetbrains.kotlin.name.ClassId
+import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtSimpleNameExpression
 import org.jetbrains.kotlin.psi.KtStringTemplateExpression
-import org.jetbrains.kotlin.resolve.BindingContext
-import org.jetbrains.kotlin.resolve.calls.util.getReceiverExpression
-import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
-import org.jetbrains.kotlin.resolve.descriptorUtil.fqNameSafe
-import org.jetbrains.kotlin.types.typeUtil.supertypes
 
 /**
  * Marker for types whose default string conversion requires more care than toString() —
@@ -32,48 +31,49 @@ interface MultipleStringRepresentations : ToStringNotAllowed
  * implementing [ToStringNotAllowed], so a class can opt out of ever silently becoming its
  * default string.
  */
-@RequiresTypeResolution
-class ToStringNotAllowedRule(config: Config) : Rule(config) {
-    override val issue = Issue(
-        "ToStringNotAllowed",
-        Severity.CodeSmell,
-        "Usage of implicit or explicit toString() on forbidden type.",
-        Debt.TWENTY_MINS,
-    )
+class ToStringNotAllowedRule(config: Config) :
+    Rule(config, "Usage of implicit or explicit toString() on forbidden type."),
+    RequiresAnalysisApi {
+
+    override val ruleName = RuleName("ToStringNotAllowed")
 
     override fun visitSimpleNameExpression(expression: KtSimpleNameExpression) {
         super.visitSimpleNameExpression(expression)
-        if (bindingContext == BindingContext.EMPTY){
-            return
-        }
 
         if (expression.text == "toString") {
             val parent = expression.parent as? KtCallExpression ?: return
-            val receiver = parent.getResolvedCall(bindingContext)?.getReceiverExpression() ?: return
-            checkExpression(receiver)
+            analyze(parent) {
+                (parent.resolveToCall()?.successfulFunctionCallOrNull()
+                    ?.partiallyAppliedSymbol
+                    ?.dispatchReceiver as? KaExplicitReceiverValue)?.let {
+                    checkExpression(it.expression)
+                }
+            }
         }
     }
 
     override fun visitStringTemplateExpression(expression: KtStringTemplateExpression) {
         super.visitStringTemplateExpression(expression)
-        if (bindingContext == BindingContext.EMPTY){
+
+        val entries = expression.entries.mapNotNull { it.expression }
+        if (entries.isEmpty()) {
             return
         }
-
-        expression.entries.mapNotNull { it.expression }.forEach { entry ->
-            checkExpression(entry)
+        analyze(expression) {
+            entries.forEach { entry ->
+                checkExpression(entry)
+            }
         }
     }
 
-    private fun checkExpression(expression: KtExpression) {
-        val type = bindingContext.getType(expression) ?: return
-        val relevantTypes = listOf(type) + type.supertypes()
-        if (relevantTypes.any { it.constructor.declarationDescriptor?.fqNameSafe?.asString() == FORBIDDEN_MARKER }) {
-            report(CodeSmell(issue, Entity.from(expression.parent), message = "toString not allowed on this type"))
+    private fun KaSession.checkExpression(expression: KtExpression) {
+        val type = expression.expressionType ?: return
+        if (type.withNullability(false).isSubtypeOf(FORBIDDEN_MARKER)) {
+            report(Finding(Entity.from(expression.parent), message = "toString not allowed on this type"))
         }
     }
 
     companion object {
-        private val FORBIDDEN_MARKER = ToStringNotAllowed::class.qualifiedName!!
+        private val FORBIDDEN_MARKER = ClassId.topLevel(FqName(ToStringNotAllowed::class.qualifiedName!!))
     }
 }

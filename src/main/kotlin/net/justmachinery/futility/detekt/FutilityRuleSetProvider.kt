@@ -1,18 +1,18 @@
 package net.justmachinery.futility.detekt
 
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.api.RuleSet
-import io.gitlab.arturbosch.detekt.api.RuleSetProvider
+import dev.detekt.api.RuleSet
+import dev.detekt.api.RuleSetId
+import dev.detekt.api.RuleSetProvider
 
 class FutilityRuleSetProvider : RuleSetProvider {
-    override val ruleSetId: String = "futility"
+    override val ruleSetId = RuleSetId("futility")
 
-    override fun instance(config: Config): RuleSet {
+    override fun instance(): RuleSet {
         return RuleSet(
             ruleSetId,
             listOf(
-                UnrelatedTypeEquality(config),
-                ToStringNotAllowedRule(config),
+                ::UnrelatedTypeEquality,
+                ::ToStringNotAllowedRule,
             ),
         )
     }

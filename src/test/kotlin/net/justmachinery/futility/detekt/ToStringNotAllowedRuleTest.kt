@@ -1,17 +1,17 @@
 package net.justmachinery.futility.detekt
 
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.rules.KotlinCoreEnvironmentTest
-import io.gitlab.arturbosch.detekt.test.compileAndLintWithContext
+import dev.detekt.api.Config
+import dev.detekt.test.junit.KotlinCoreEnvironmentTest
+import dev.detekt.test.lintWithContext
+import dev.detekt.test.utils.KotlinEnvironmentContainer
 import io.kotest.matchers.collections.shouldHaveSize
-import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
 import org.junit.jupiter.api.Test
 
 @KotlinCoreEnvironmentTest
-internal class ToStringNotAllowedRuleTest(private val env: KotlinCoreEnvironment) {
+internal class ToStringNotAllowedRuleTest(private val env: KotlinEnvironmentContainer) {
 
     private fun lint(code: String) =
-        ToStringNotAllowedRule(Config.empty).compileAndLintWithContext(
+        ToStringNotAllowedRule(Config.empty).lintWithContext(
             env,
             "import net.justmachinery.futility.detekt.ToStringNotAllowed\n" +
                 "import net.justmachinery.futility.detekt.MultipleStringRepresentations\n" +

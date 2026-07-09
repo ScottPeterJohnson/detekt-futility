@@ -1,30 +1,26 @@
 package net.justmachinery.futility.detekt
 
-import io.gitlab.arturbosch.detekt.api.CodeSmell
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.api.Debt
-import io.gitlab.arturbosch.detekt.api.Entity
-import io.gitlab.arturbosch.detekt.api.Issue
-import io.gitlab.arturbosch.detekt.api.Rule
-import io.gitlab.arturbosch.detekt.api.Severity
-import io.gitlab.arturbosch.detekt.api.internal.RequiresTypeResolution
-import org.jetbrains.kotlin.descriptors.ClassDescriptor
-import org.jetbrains.kotlin.descriptors.ClassKind
-import org.jetbrains.kotlin.descriptors.Modality
+import dev.detekt.api.Config
+import dev.detekt.api.Entity
+import dev.detekt.api.Finding
+import dev.detekt.api.RequiresAnalysisApi
+import dev.detekt.api.Rule
+import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
+import org.jetbrains.kotlin.analysis.api.KaSession
+import org.jetbrains.kotlin.analysis.api.analyze
+import org.jetbrains.kotlin.analysis.api.renderer.types.impl.KaTypeRendererForSource
+import org.jetbrains.kotlin.analysis.api.symbols.KaClassKind
+import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaNamedClassSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolModality
+import org.jetbrains.kotlin.analysis.api.types.KaClassType
+import org.jetbrains.kotlin.analysis.api.types.KaErrorType
+import org.jetbrains.kotlin.analysis.api.types.KaStarTypeProjection
+import org.jetbrains.kotlin.analysis.api.types.KaType
+import org.jetbrains.kotlin.analysis.api.types.KaTypeArgumentWithVariance
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtBinaryExpression
-import org.jetbrains.kotlin.renderer.DescriptorRenderer
-import org.jetbrains.kotlin.resolve.BindingContext
-import org.jetbrains.kotlin.resolve.DescriptorUtils
-import org.jetbrains.kotlin.types.KotlinType
-import org.jetbrains.kotlin.types.TypeConstructor
-import org.jetbrains.kotlin.types.TypeUtils
 import org.jetbrains.kotlin.types.Variance
-import org.jetbrains.kotlin.types.error.ErrorUtils
-import org.jetbrains.kotlin.types.typeUtil.isNothing
-import org.jetbrains.kotlin.types.typeUtil.isSubtypeOf
-import org.jetbrains.kotlin.types.typeUtil.makeNotNullable
-import org.jetbrains.kotlin.types.typeUtil.supertypes
 
 /**
  * Reports `==` / `!=` comparisons whose operand types can never hold the same instance, or whose
@@ -73,18 +69,13 @@ import org.jetbrains.kotlin.types.typeUtil.supertypes
  * fun g(a: List<Int>, b: List<Number>) = a == b   // Int is a subtype of Number
  * </compliant>
  */
-@RequiresTypeResolution
-class UnrelatedTypeEquality(config: Config) : Rule(config) {
-    override val issue = Issue(
-        javaClass.simpleName,
-        Severity.Defect,
-        "== between two unrelated types is likely unintended. If not use explicit .equals() instead.",
-        Debt.FIVE_MINS,
-    )
-
+class UnrelatedTypeEquality(config: Config) : Rule(
+    config,
+    description = "== between two unrelated types is likely unintended. If not use explicit .equals() instead.",
+), RequiresAnalysisApi {
     private sealed class Disjoint {
         object Classifiers : Disjoint()
-        class Arguments(val left: KotlinType, val right: KotlinType) : Disjoint()
+        class Arguments(val left: KaType, val right: KaType) : Disjoint()
     }
 
     override fun visitBinaryExpression(expression: KtBinaryExpression) {
@@ -95,51 +86,51 @@ class UnrelatedTypeEquality(config: Config) : Rule(config) {
             return
         }
 
-        if (bindingContext == BindingContext.EMPTY){
-            return
-        }
-
         val left = expression.left ?: return
         val right = expression.right ?: return
 
-        val leftType = bindingContext.getType(left)?.takeUnless { it.isErroneous() } ?: return
-        val rightType = bindingContext.getType(right)?.takeUnless { it.isErroneous() } ?: return
+        analyze(expression) {
+            val leftType = left.expressionType ?: return
+            if(leftType is KaErrorType){ return }
+            val rightType = right.expressionType ?: return
+            if(rightType is KaErrorType){ return }
 
-        val disjoint = disjointness(leftType, rightType) ?: return
+            val disjoint = disjointness(leftType, rightType) ?: return
 
-        val message = when (disjoint) {
-            is Disjoint.Classifiers -> {
-                val leftName = leftType.makeNotNullable().classNameOrType()
-                val rightName = rightType.makeNotNullable().classNameOrType()
-                val bothNullable = TypeUtils.isNullableType(leftType) && TypeUtils.isNullableType(rightType)
-                if (bothNullable) {
-                    "'${expression.text}' compares otherwise-unrelated nullable types $leftName and $rightName; " +
-                        "it is ${if (operation == KtTokens.EQEQ) "true" else "false"} only when both sides are null. " +
-                        "Write the null checks explicitly instead."
-                } else {
-                    "'${expression.text}' compares unrelated types $leftName and $rightName; " +
-                        "the result is always ${if (operation == KtTokens.EQEQ) "false" else "true"}."
+            val message = when (disjoint) {
+                is Disjoint.Classifiers -> {
+                    val leftName = leftType.withNullability(false).classNameOrType()
+                    val rightName = rightType.withNullability(false).classNameOrType()
+                    val bothNullable = leftType.isNullable && rightType.isNullable
+                    if (bothNullable) {
+                        "'${expression.text}' compares otherwise-unrelated nullable types $leftName and $rightName; " +
+                            "it is ${if (operation == KtTokens.EQEQ) "true" else "false"} only when both sides are null. " +
+                            "Write the null checks explicitly instead."
+                    } else {
+                        "'${expression.text}' compares unrelated types $leftName and $rightName; " +
+                            "the result is always ${if (operation == KtTokens.EQEQ) "false" else "true"}."
+                    }
+                }
+                is Disjoint.Arguments -> {
+                    "'${expression.text}' compares ${renderShort(leftType)} and ${renderShort(rightType)} " +
+                        "with unrelated type arguments ${renderShort(disjoint.left)} and ${renderShort(disjoint.right)}. " +
+                        "If a cross-type equals makes this meaningful, call .equals() explicitly."
                 }
             }
-            is Disjoint.Arguments -> {
-                "'${expression.text}' compares ${leftType.render()} and ${rightType.render()} " +
-                    "with unrelated type arguments ${disjoint.left.render()} and ${disjoint.right.render()}. " +
-                    "If a cross-type equals makes this meaningful, call .equals() explicitly."
-            }
+            report(Finding(Entity.from(expression), message))
         }
-        report(CodeSmell(issue, Entity.from(expression), message))
     }
 
     /**
      * Whether values of the two types can never be meaningfully equal, and why. Null means the
      * comparison is (or can't be proven not to be) coherent.
      */
-    private fun disjointness(leftType: KotlinType, rightType: KotlinType): Disjoint? {
-        val lhs = leftType.makeNotNullable()
-        val rhs = rightType.makeNotNullable()
+    private fun KaSession.disjointness(leftType: KaType, rightType: KaType): Disjoint? {
+        val lhs = leftType.withNullability(false)
+        val rhs = rightType.withNullability(false)
 
         // `x == null` and other Nothing-typed operands compare fine against everything.
-        if (lhs.isNothing() || rhs.isNothing()){
+        if (lhs.isNothingType || rhs.isNothingType){
             return null
         }
 
@@ -149,13 +140,15 @@ class UnrelatedTypeEquality(config: Config) : Rule(config) {
         }
 
         // Type parameters and other non-class classifiers can't be decided; stay quiet.
-        val leftClass = lhs.classDescriptor() ?: return null
-        val rightClass = rhs.classDescriptor() ?: return null
+        val leftClassType = lhs as? KaClassType ?: return null
+        val rightClassType = rhs as? KaClassType ?: return null
+        val leftClass = leftClassType.symbol as? KaClassSymbol ?: return null
+        val rightClass = rightClassType.symbol as? KaClassSymbol ?: return null
         if (!mayShareInstance(leftClass, rightClass)){
             return Disjoint.Classifiers
         }
 
-        return argumentDisjointness(lhs, rhs, leftClass, rightClass)
+        return argumentDisjointness(leftClassType, rightClassType, leftClass, rightClass)
     }
 
     /**
@@ -163,80 +156,80 @@ class UnrelatedTypeEquality(config: Config) : Rule(config) {
      * incoherent anyway. Erasure means this isn't "provably always false" — two empty lists of
      * disjoint element types are equal — but comparing e.g. List<Int> to List<String> is usually pretty nonsensical.
      */
-    private fun argumentDisjointness(
-        lhs: KotlinType,
-        rhs: KotlinType,
-        leftClass: ClassDescriptor,
-        rightClass: ClassDescriptor,
+    private fun KaSession.argumentDisjointness(
+        lhs: KaClassType,
+        rhs: KaClassType,
+        leftClass: KaClassSymbol,
+        rightClass: KaClassSymbol,
     ): Disjoint? {
-        // Align both sides onto a common constructor so arguments correspond:
+        // Align both sides onto a common classifier so arguments correspond:
         // ArrayList<Int> vs List<String> is compared as List<Int> vs List<String>.
         val (a, b) = when {
-            lhs.constructor == rhs.constructor -> lhs to rhs
-            DescriptorUtils.isSubclass(leftClass, rightClass) ->
-                (lhs.supertypeWithConstructor(rhs.constructor) ?: return null) to rhs
-            DescriptorUtils.isSubclass(rightClass, leftClass) ->
-                lhs to (rhs.supertypeWithConstructor(lhs.constructor) ?: return null)
+            leftClass == rightClass -> lhs to rhs
+            leftClass.isSubClassOf(rightClass) ->
+                (supertypeWithSymbol(lhs, rightClass) ?: return null) to rhs
+            rightClass.isSubClassOf(leftClass) ->
+                lhs to (supertypeWithSymbol(rhs, leftClass) ?: return null)
             // Unrelated-but-compatible classifiers (interfaces): no argument correspondence.
             else -> return null
         }
 
-        for ((index, parameter) in a.constructor.parameters.withIndex()) {
-            val pa = a.arguments.getOrNull(index) ?: return null
-            val pb = b.arguments.getOrNull(index) ?: return null
-            if (pa.isStarProjection || pb.isStarProjection){
+        val parameters = (a.symbol as? KaNamedClassSymbol)?.typeParameters ?: return null
+        for ((index, parameter) in parameters.withIndex()) {
+            val pa = a.typeArguments.getOrNull(index) ?: return null
+            val pb = b.typeArguments.getOrNull(index) ?: return null
+            if (pa is KaStarTypeProjection || pb is KaStarTypeProjection){
                 continue
             }
+            val paType = (pa as? KaTypeArgumentWithVariance) ?: continue
+            val pbType = (pb as? KaTypeArgumentWithVariance) ?: continue
             // Contravariant positions can't be disjoint: a Comparator<Any> is both a
             // Comparator<String> and a Comparator<Int>.
-            val variances = listOf(parameter.variance, pa.projectionKind, pb.projectionKind)
+            val variances = listOf(parameter.variance, paType.variance, pbType.variance)
             if (variances.any { it == Variance.IN_VARIANCE }){
                 continue
             }
-            if (disjointness(pa.type, pb.type) != null){
-                return Disjoint.Arguments(pa.type, pb.type)
+            if (disjointness(paType.type, pbType.type) != null){
+                return Disjoint.Arguments(paType.type, pbType.type)
             }
         }
         return null
     }
 
-    private fun KotlinType.supertypeWithConstructor(constructor: TypeConstructor): KotlinType? =
-        supertypes().firstOrNull { it.constructor == constructor }
+    private fun KaSession.supertypeWithSymbol(type: KaType, symbol: KaClassSymbol): KaClassType? =
+        type.allSupertypes.firstOrNull { (it as? KaClassType)?.symbol == symbol } as? KaClassType
 
     /**
      * Whether some runtime instance could be of both [a] and [b] — i.e. whether a common subtype
      * could exist.
      */
-    private fun mayShareInstance(a: ClassDescriptor, b: ClassDescriptor): Boolean {
-        if (DescriptorUtils.isSubclass(a, b) || DescriptorUtils.isSubclass(b, a)){
+    private fun KaSession.mayShareInstance(a: KaClassSymbol, b: KaClassSymbol): Boolean {
+        if (a == b || a.isSubClassOf(b) || b.isSubClassOf(a)){
             return true
         }
         // A sealed type's instances are exactly the instances of its known subclasses.
-        if (a.modality == Modality.SEALED){
-            return a.sealedSubclasses.any { mayShareInstance(it, b) }
+        if (a.modality == KaSymbolModality.SEALED){
+            return (a as? KaNamedClassSymbol)?.sealedClassInheritors.orEmpty().any { mayShareInstance(it, b) }
         }
-        if (b.modality == Modality.SEALED){
-            return b.sealedSubclasses.any { mayShareInstance(a, it) }
+        if (b.modality == KaSymbolModality.SEALED){
+            return (b as? KaNamedClassSymbol)?.sealedClassInheritors.orEmpty().any { mayShareInstance(a, it) }
         }
-        val aInterface = a.kind == ClassKind.INTERFACE
-        val bInterface = b.kind == ClassKind.INTERFACE
+        val aInterface = a.classKind == KaClassKind.INTERFACE
+        val bInterface = b.classKind == KaClassKind.INTERFACE
         return when {
             // Two unrelated classes: single inheritance means no common subtype can exist.
             !aInterface && !bInterface -> false
             // Two interfaces: some class elsewhere could implement both.
             aInterface && bInterface -> true
             // Class vs interface: only a subclass of a non-final class could implement it.
-            else -> (if (aInterface) b else a).modality != Modality.FINAL
+            else -> (if (aInterface) b else a).modality != KaSymbolModality.FINAL
         }
     }
 
-    private fun KotlinType.isErroneous(): Boolean = ErrorUtils.containsErrorType(this)
+    private fun KaType.classNameOrType(): String =
+        (this as? KaClassType)?.classId?.shortClassName?.asString() ?: toString()
 
-    private fun KotlinType.classDescriptor(): ClassDescriptor? =
-        constructor.declarationDescriptor as? ClassDescriptor
-
-    private fun KotlinType.classNameOrType(): String =
-        classDescriptor()?.name?.asString() ?: toString()
-
-    private fun KotlinType.render(): String = DescriptorRenderer.SHORT_NAMES_IN_TYPES.renderType(this)
+    @OptIn(KaExperimentalApi::class)
+    private fun KaSession.renderShort(type: KaType): String =
+        type.render(KaTypeRendererForSource.WITH_SHORT_NAMES, position = Variance.INVARIANT)
 }

@@ -28,7 +28,8 @@ Ruleset id: **`futility`**.
  but equating two otherwise-disjoint types is then just a confusing way to write
  `a == null && b == null`, so it is reported with its own message.
  
- <noncompliant>
+Noncompliant:
+```kotlin
  open class O
  class A
  class B
@@ -41,9 +42,10 @@ Ruleset id: **`futility`**.
  fun f(o: O) = o == A()                          // always false: A is final and not a subtype of O
  fun g(a: A?, b: B?) = a == b                    // true only when both are null, flagged by rule
  fun h(a: List<Int>, b: List<String>) = a == b   // incoherent type arguments
- </noncompliant>
+ ```
 
-<compliant>
+Compliant:
+```kotlin
 class A
 open class O : A()
 interface I
@@ -52,7 +54,7 @@ A() == A()                      // same type
 fun f(o: O) = o == A()          // O is a subtype of A; a common runtime value is possible
 fun f(o: O, i: I) = o == i      // a subclass of O could implement I
 fun g(a: List<Int>, b: List<Number>) = a == b   // Int is a subtype of Number
-</compliant>
+```
 
 ### `ToStringNotAllowed`
 
@@ -76,8 +78,10 @@ The marker interfaces ship in this jar, so using them means depending on it at c
 
 ### Requires type resolution
 
-These rules require type resolution and only fire under the type-resolving detekt entrypoints — the `detektMain` / `detektTest` Gradle tasks, or the
-CLI with `--classpath` / `--jvm-target`.
+These rules are built against detekt 2.0 and use the Kotlin Analysis API for type resolution
+(`RequiresAnalysisApi`). They only fire under the type-resolving detekt entrypoints — the
+`detektMain` / `detektTest` Gradle tasks, or the CLI with `--analysis-mode full` plus
+`--classpath` / `--jvm-target`.
 
 ## Using it
 
