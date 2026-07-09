@@ -3,8 +3,8 @@ plugins {
     `maven-publish`
 }
 
-group = "org.example.detekt"
-version = "1.0-SNAPSHOT"
+group = "net.justmachinery.futility"
+version = "1.0.0"
 
 dependencies {
     compileOnly("io.gitlab.arturbosch.detekt:detekt-api:1.23.8")
@@ -17,7 +17,14 @@ dependencies {
 }
 
 kotlin {
-    jvmToolchain(8)
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+    }
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
 }
 
 tasks.withType<Test>().configureEach {

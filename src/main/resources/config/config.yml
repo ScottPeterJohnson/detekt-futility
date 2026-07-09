@@ -1,3 +1,5 @@
-MyRuleSet:
-  MyRule:
+futility:
+  UnrelatedTypeEquality:
+    active: true
+  ToStringNotAllowed:
     active: true

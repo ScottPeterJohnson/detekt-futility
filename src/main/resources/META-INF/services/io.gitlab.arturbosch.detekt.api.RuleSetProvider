@@ -1,1 +1,1 @@
-org.example.detekt.MyRuleSetProvider
+net.justmachinery.detekt.futility.FutilityRuleSetProvider

@@ -1,32 +1,109 @@
-# detekt custom rule template
+# detekt-futility
 
-This repository is a template. You can use it to generate your own repository to write and share your custom rules.
+A few custom [detekt](https://detekt.dev) rules.
 
-## How to use it
+Ruleset id: **`futility`**.
 
-1. Create a new repository using this one as a template. [Click here][create_template]
-2. Edit MyRule to fit your use case
-3. Share your rule! You can upload your rule to [Maven Central][maven_central] if you want. If you don't want to do all
-   the steps that Maven Central requires you can just share your rule using [jitpack][jitpack].
-4. Extra: you can remove all this README and explain what your rule does and how to configure it.
+## Rules
 
-## Documentation
+### `UnrelatedTypeEquality`
 
-You can find the documentation about how to write [custom rules here][custom_rule_documentation].
+ Reports `==` / `!=` comparisons whose operand types can never hold the same instance, or whose
+ generic type arguments make the comparison incoherent.
 
-## Note
+ Kotlin inherits Java's `equals(Any?)` contract, so the compiler permits structural equality
+ checks between completely unrelated types. This is bad and a giant footgun. You almost always want to compare related types.
 
-- Remember that, by default, all rules are disabled. To configure your rules edit the file in
-`src/main/resources/config/config.yml`.
-- Once you have your rules ready you can publish them on the [detekt's marketplace][detekt_marketplace] to improve the discoverability. To do so create a PR editing [this file][detekt_marketplace_edit].
+ Disjointness is decided on the class hierarchy: two unrelated classes can never share an
+ instance (single inheritance), a final class can never be an interface it doesn't implement,
+ and sealed hierarchies are expanded into their known subclasses. Interface-vs-interface and
+ open-class-vs-interface stay quiet, since a common subtype could exist elsewhere.
 
-[create_template]: https://github.com/detekt/detekt-custom-rule-template/generate
+ When the classifiers are compatible but the types are generic, type arguments are compared
+ recursively: `List<Int> == List<String>` is incoherent even though erasure makes it legal.
+ Contravariant (`in`) positions are skipped — (a `Comparator<Any>` is a `Comparator<String>`),
+ as are star projections.
+ 
+ If both operands are nullable the comparison isn't provably constant — `null == null` is true —
+ but equating two otherwise-disjoint types is then just a confusing way to write
+ `a == null && b == null`, so it is reported with its own message.
+ 
+ <noncompliant>
+ open class O
+ class A
+ class B
+ data class D1(val n: Int)
+ data class D2(val n: Int)
+ 
+ A() == B()          // always false
+ D1(1) == D2(1)      // always false
+ D1(1) != D2(2)      // always true
+ fun f(o: O) = o == A()                          // always false: A is final and not a subtype of O
+ fun g(a: A?, b: B?) = a == b                    // true only when both are null, flagged by rule
+ fun h(a: List<Int>, b: List<String>) = a == b   // incoherent type arguments
+ </noncompliant>
 
-[maven_central]: https://search.maven.org/
+<compliant>
+class A
+open class O : A()
+interface I
 
-[custom_rule_documentation]: https://detekt.github.io/detekt/extensions.html
+A() == A()                      // same type
+fun f(o: O) = o == A()          // O is a subtype of A; a common runtime value is possible
+fun f(o: O, i: I) = o == i      // a subclass of O could implement I
+fun g(a: List<Int>, b: List<Number>) = a == b   // Int is a subtype of Number
+</compliant>
 
-[jitpack]: https://jitpack.io/
+### `ToStringNotAllowed`
 
-[detekt_marketplace]: https://detekt.dev/marketplace
-[detekt_marketplace_edit]: https://github.com/detekt/detekt/blob/main/website/src/data/marketplace.js
+Some types need more care than a default string conversion. Implement the marker interface
+`net.justmachinery.futility.detekt.ToStringNotAllowed` (or `MultipleStringRepresentations`)
+and this rule flags every `x.toString()` call and string-template
+interpolation (`"$x"`).
+
+```kotlin
+class RawEmailAddress(val value: String) : ToStringNotAllowed
+
+fun log(addr: RawEmailAddress) {
+    println("got mail from $addr")     // reported
+    println(addr.toString())           // reported
+    println("got mail from ${addr.value}") // fine
+}
+```
+
+The marker interfaces ship in this jar, so using them means depending on it at compile time too
+(`implementation`/`compileOnly`), not just `detektPlugins`.
+
+### Requires type resolution
+
+These rules require type resolution and only fire under the type-resolving detekt entrypoints — the `detektMain` / `detektTest` Gradle tasks, or the
+CLI with `--classpath` / `--jvm-target`.
+
+## Using it
+
+Add the jar to the `detektPlugins` configuration:
+
+```kotlin
+dependencies {
+    detektPlugins("net.justmachinery.futility:detekt-futility:VERSION")
+}
+```
+
+Enable rules in your detekt config:
+
+```yaml
+futility:
+  active: true
+  UnrelatedTypeEquality:
+    active: true
+  ToStringNotAllowed:
+    active: true
+```
+
+## Building
+
+```bash
+./gradlew build                        # compile + test
+./gradlew test -Pcompile-test-snippets # also type-check the code snippets in the tests
+./gradlew publishToMavenLocal          # install to ~/.m2 for local consumption
+```
