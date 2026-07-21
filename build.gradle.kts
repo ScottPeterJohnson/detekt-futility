@@ -20,7 +20,7 @@ dependencies {
     }
     testImplementation("dev.detekt:detekt-api:2.0.0-alpha.5")
     testImplementation("dev.detekt:detekt-test-junit:2.0.0-alpha.5")
-    testImplementation("io.kotest:kotest-assertions-core:5.9.1")
+    testImplementation("io.kotest:kotest-assertions-core:6.2.3")
     testImplementation(platform("org.junit:junit-bom:5.13.4"))
     testImplementation("org.junit.jupiter:junit-jupiter")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
